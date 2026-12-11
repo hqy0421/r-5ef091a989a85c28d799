@@ -33,6 +33,15 @@ export class Runs {
   #active = null;
   #journal = [];
   #next = 0;
+  #persist = null;
+
+  set onChange(handler) {
+    this.#persist = handler;
+  }
+
+  #changed() {
+    this.#persist?.(this.#active);
+  }
 
   get journal() {
     return this.#journal.slice();
@@ -54,7 +63,28 @@ export class Runs {
       resourceStart: performance.now(),
       capture: null,
     };
+    this.#changed();
     return this.#active;
+  }
+
+  restore(state) {
+    if (!state || typeof state.id !== 'string' || typeof state.name !== 'string'
+      || !Number.isFinite(state.startedAt) || state.endedAt !== null
+      || !state.condition || typeof state.condition !== 'object'
+      || !Array.isArray(state.events)) return false;
+    this.#active = {
+      id: state.id,
+      name: state.name,
+      startedAt: state.startedAt,
+      endedAt: null,
+      condition: { ...state.condition },
+      events: state.events.filter(row => row && typeof row.kind === 'string'),
+      // 原文档的性能时刻随文档销毁，资源计量从当前文档起点重新算起。
+      resourceStart: 0,
+      capture: state.capture && typeof state.capture === 'object' ? state.capture : null,
+    };
+    this.#next = Math.max(this.#next, 0, ...this.#active.events.map(row => row.seq ?? 0));
+    return true;
   }
 
   append(raw) {
@@ -69,12 +99,14 @@ export class Runs {
       this.#active.events.push(row);
       if (this.#active.events.length > runCapacity) this.#active.events.shift();
     }
+    this.#changed();
     return row;
   }
 
   capture(sample) {
     if (!this.#active) return false;
     this.#active.capture = sample;
+    this.#changed();
     return true;
   }
 
@@ -82,6 +114,7 @@ export class Runs {
     if (!this.#active) return null;
     const result = { ...this.#active, endedAt: now };
     this.#active = null;
+    this.#changed();
     return result;
   }
 }

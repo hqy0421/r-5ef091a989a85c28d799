@@ -53,6 +53,55 @@ test('run a sample, load distinct optional chunks, traverse a local entry and re
   }
 });
 
+test('resume the interrupted round on the rebuilt reader and hand over its credentialed record', { timeout: 35000 }, async () => {
+  const server = await startServer({ port: 0 });
+  let browser;
+  try {
+    browser = await launch({ bfcache: false });
+    const session = await browser.context();
+    const page = await session.page();
+    await page.go(server.origin);
+    await page.ready();
+    await page.click('#begin-run');
+    await page.click('[data-jump="sounding"]');
+    await page.wait('document.querySelector("#frame-status").textContent.includes("100%")', 'settled selected sentence');
+    await page.click('#capture-frame');
+    assert.match(await page.text('#desk-message'), /已保存取样/);
+    await page.click('a[href="/stock"]');
+    await page.wait('location.pathname === "/stock" && document.querySelector("#return-reader")', 'paper specs detour');
+    await page.click('#return-reader');
+    await page.ready();
+    await page.wait('document.querySelector("#return-banner").textContent.includes("重建读页")', 'rebuilt reader reported');
+    assert.match(await page.text('#desk-message'), /已接回离开前的一轮/);
+    assert.equal(await page.js('document.querySelector("#finish-run").disabled'), false);
+    assert.equal(await page.js('document.querySelector("#begin-run").disabled'), true);
+    assert.notEqual(await page.text('#clock'), '0.00 s');
+    await page.click('#finish-run');
+    assert.match(await page.text('#desk-message'), /已封存/);
+
+    const record = await page.js('JSON.parse(localStorage.getItem("tlp:records")).at(-1)');
+    assert.equal(record.proof.sentence, 'drift');
+    const kinds = record.events.map(event => event.kind);
+    for (const kind of ['capture-frame', 'leave-intent', 'pagehide', 'pageshow', 'journey-return', 'run-finish']) {
+      assert.ok(kinds.includes(kind), 'record holds ' + kind);
+    }
+    assert.ok(kinds.indexOf('capture-frame') < kinds.indexOf('pagehide'), '原取样在离开之前');
+    assert.ok(kinds.indexOf('pagehide') < kinds.indexOf('pageshow'), '离开阶段先于返回');
+    assert.ok(kinds.indexOf('journey-return') < kinds.lastIndexOf('run-finish'), '回来后的事件在同一轮');
+    assert.equal(record.journey.destination, '纸张规格');
+    assert.equal(record.journey.restored, false);
+
+    const review = await session.page();
+    await review.go(server.origin + '/review?record=' + record.id);
+    await review.wait('document.querySelector("#review-output")?.dataset.recordId');
+    assert.equal(await review.text('#review-verdict'), '可交接');
+    await session.close();
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test('switch active Chromium tabs and collect the native hidden and visible states', { timeout: 35000 }, async () => {
   const server = await startServer({ port: 0 });
   let browser;

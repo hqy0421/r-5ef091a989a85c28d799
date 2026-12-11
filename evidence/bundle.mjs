@@ -26,6 +26,12 @@ export function buildCapture({ frame, options, selection, notes, bookmark, plate
   return packCapture(frame, options, selection, notes, bookmark, plate);
 }
 
+function journeyWithin(journey, run) {
+  if (!journey || !Number.isFinite(journey.departedAt) || !Number.isFinite(journey.arrivedAt)) return null;
+  const end = run.endedAt ?? journey.arrivedAt;
+  return journey.departedAt >= run.startedAt && journey.arrivedAt <= end ? journey : null;
+}
+
 export function createRecord({ run, cost, journey, options, now }) {
   const proof = run.capture;
   const read = checkRead(run, now);
@@ -42,7 +48,7 @@ export function createRecord({ run, cost, journey, options, now }) {
     events: run.events,
     proof,
     costs: cost,
-    journey: journey ?? null,
+    journey: journeyWithin(journey, run),
     checks: { read, transfer, frame },
   };
 }
@@ -59,18 +65,97 @@ function shapeValid(record) {
     && record.costs && Array.isArray(record.costs.entries);
 }
 
+const journeyTolerance = 4000;
+
+function timed(row) {
+  return row && Number.isFinite(row.absolute) ? row.absolute : null;
+}
+
+function mergeGaps(gaps) {
+  const sorted = gaps
+    .filter(gap => Number.isFinite(gap.from) && Number.isFinite(gap.to) && gap.to >= gap.from)
+    .sort((a, b) => a.from - b.from);
+  const merged = [];
+  for (const gap of sorted) {
+    const last = merged.at(-1);
+    if (last && gap.from <= last.to) {
+      last.to = Math.max(last.to, gap.to);
+      if (!last.label.includes(gap.label)) last.label += '、' + gap.label;
+    } else {
+      merged.push({ ...gap });
+    }
+  }
+  return merged;
+}
+
+export function checkPhases(record) {
+  const [start, end] = record.time;
+  const events = record.events.filter(row => row && typeof row.kind === 'string');
+  if (!events.length) {
+    return { pass: false, gaps: [{ from: start, to: end, label: '整轮事件流水' }] };
+  }
+  const gaps = [];
+  if (events[0].kind !== 'run-start') {
+    gaps.push({ from: start, to: timed(events[0]) ?? end, label: '开始阶段' });
+  }
+  if (events.at(-1).kind !== 'run-finish') {
+    gaps.push({ from: timed(events.at(-1)) ?? start, to: end, label: '封存阶段' });
+  }
+  for (let i = 0; i < events.length - 1; i++) {
+    const before = events[i];
+    const after = events[i + 1];
+    if (!before.documentKey || !after.documentKey || before.documentKey === after.documentKey) continue;
+    let head = i;
+    while (head > 0 && events[head - 1].documentKey === before.documentKey) head--;
+    let tail = i + 1;
+    while (tail < events.length - 1 && events[tail + 1].documentKey === after.documentKey) tail++;
+    const departing = events.slice(head, i + 1);
+    const arriving = events.slice(i + 1, tail + 1);
+    if (!departing.some(row => row.kind === 'pagehide') || !arriving.some(row => row.kind === 'pageshow')) {
+      gaps.push({
+        from: timed(departing.at(-1)) ?? start,
+        to: timed(arriving[0]) ?? end,
+        label: '离开阶段',
+      });
+    }
+    i = tail;
+  }
+  const journey = record.journey;
+  if (journey && Number.isFinite(journey.departedAt) && Number.isFinite(journey.arrivedAt)
+    && journey.arrivedAt >= start && journey.departedAt <= end) {
+    const near = (row, at) => {
+      const at_ms = timed(row);
+      return at_ms !== null && Math.abs(at_ms - at) <= journeyTolerance;
+    };
+    const hid = events.some(row => row.kind === 'pagehide' && near(row, journey.departedAt));
+    const shown = events.some(row => row.kind === 'pageshow' && near(row, journey.arrivedAt));
+    if (!hid || !shown) {
+      gaps.push({
+        from: Math.max(start, journey.departedAt),
+        to: Math.min(end, journey.arrivedAt),
+        label: (journey.destination ?? '参考资料') + '往返',
+      });
+    }
+  }
+  const merged = mergeGaps(gaps);
+  return { pass: merged.length === 0, gaps: merged };
+}
+
 export function assessRecord(record) {
   if (!shapeValid(record)) {
-    return { pass: false, title: '无法复核此记录', checks: [] };
+    return { pass: false, title: '无法复核此记录', checks: [], gaps: [] };
   }
   const frame = checkCapture(record.proof);
+  const phases = checkPhases(record);
   const checks = [
     { title: '记录跨度', pass: record.time[1] > record.time[0] },
     { title: '正文取样', pass: frame.pass },
     { title: '浏览器流水', pass: record.events.some(row => row && typeof row.kind === 'string') },
+    { title: '阶段凭证', pass: phases.pass },
   ];
   const pass = checks.every(check => check.pass);
-  return { pass, title: pass ? '可交接' : '留作过程记录', checks };
+  const title = pass ? '可交接' : phases.gaps.length ? '缺时段，留作过程记录' : '留作过程记录';
+  return { pass, title, checks, gaps: phases.gaps };
 }
 
 export function elapsedFor(record) {

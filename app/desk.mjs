@@ -67,6 +67,7 @@ export class Desk {
     new ServiceLedger(this.$('resources-panel'), () => this.#timings.resources);
     this.#plate = new PlateJobs(() => this.$('plate-holder'), (kind, detail) => this.#page.action(kind, detail));
     this.#frames = new FrameSampler(this.#frameInput, frame => this.#page.action('steady-frame', frame));
+    this.#runs.onChange = () => this.#persistRun();
   }
 
   $(id) {
@@ -81,6 +82,7 @@ export class Desk {
     this.#syncInputs();
     this.#drawEdition();
     this.#bind();
+    this.#restoreRun();
     this.#page.opened();
     this.#frames.start();
     this.#drawReadings();
@@ -148,6 +150,19 @@ export class Desk {
 
   #say(text) {
     this.$('desk-message').textContent = text;
+  }
+
+  #persistRun() {
+    this.#store.saveSession('active-run', { run: this.#runs.active, round: this.#round });
+  }
+
+  #restoreRun() {
+    const saved = this.#store.readSession('active-run');
+    if (!saved || typeof saved !== 'object') return;
+    if (Number.isInteger(saved.round)) this.#round = saved.round;
+    if (saved.run && this.#runs.restore(saved.run)) {
+      this.#say('已接回离开前的一轮 · 计时与取样保留，可继续后封存。');
+    }
   }
 
   #syncInputs() {

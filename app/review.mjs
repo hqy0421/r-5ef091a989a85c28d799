@@ -13,6 +13,18 @@ function el(name, value, className) {
   return item;
 }
 
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
+function showGaps(output, gaps) {
+  if (!gaps.length) return;
+  output.append(el('p', '这轮缺少以下时段的阶段凭证，其余已收齐的部分仍可核对：', 'attention'));
+  const missing = el('ul', null, 'review-gaps');
+  for (const gap of gaps) {
+    missing.append(el('li', gap.label + ' · ' + clock.format(gap.from) + ' – ' + clock.format(gap.to)));
+  }
+  output.append(missing);
+}
+
 function show(record, source) {
   const report = assessRecord(record);
   output.replaceChildren();
@@ -28,6 +40,7 @@ function show(record, source) {
   const checks = el('ul');
   for (const check of report.checks) checks.append(el('li', check.title + ' · ' + (check.pass ? '通过' : '缺失')));
   output.append(checks);
+  showGaps(output, report.gaps ?? []);
   if (record.proof) {
     const proof = el('blockquote', record.proof.text);
     const paper = el('button', '下载纸面核样', 'primary');
